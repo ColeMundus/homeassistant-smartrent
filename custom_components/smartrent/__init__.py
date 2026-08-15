@@ -3,8 +3,9 @@ import logging
 
 from aiohttp import ClientError
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from smartrent.api import API
 from smartrent.utils import InvalidAuthError
@@ -15,6 +16,23 @@ from .patches import apply_patches
 from .tracing import instrument, setup_file_log
 
 _LOGGER: logging.Logger = logging.getLogger(__package__)
+
+
+async def _async_migrate_unique_ids(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Preserve entity IDs and history when switching to string unique IDs."""
+    registry = er.async_get(hass)
+
+    @callback
+    def migrate(entity: er.RegistryEntry):
+        if entity.platform != DOMAIN or type(entity.unique_id) is not int:
+            return None
+        uid = str(entity.unique_id)
+        if registry.async_get_entity_id(entity.domain, DOMAIN, uid):
+            _LOGGER.warning("Skipping conflicting unique ID for %s", entity.entity_id)
+            return None
+        return {"new_unique_id": uid}
+
+    await er.async_migrate_entries(hass, entry.entry_id, migrate)
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
@@ -44,6 +62,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
     except (ClientError, TimeoutError) as exception:
         raise ConfigEntryNotReady from exception
 
+    await _async_migrate_unique_ids(hass, entry)
     hass.data[DOMAIN][entry.entry_id] = api
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)

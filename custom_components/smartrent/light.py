@@ -39,9 +39,9 @@ class SmartrentLight(LightEntity):
         return False
 
     @property
-    def unique_id(self):
+    def unique_id(self) -> str:
         """Return a unique ID."""
-        return self.device._device_id
+        return str(self.device._device_id)
 
     @property
     def name(self):

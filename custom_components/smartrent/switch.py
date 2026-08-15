@@ -34,8 +34,8 @@ class SmartrentBinarySwitch(SwitchEntity):
         return False
 
     @property
-    def unique_id(self):
-        return self.device._device_id
+    def unique_id(self) -> str:
+        return str(self.device._device_id)
 
     @property
     def name(self):
