@@ -20,6 +20,7 @@ jobs:
           python-version: "3.14"
       - run: python -m pip install -r requirements_test.txt
       - run: python -m pytest -q
+      - run: node tests/test_guest_pins_card.mjs www/smartrent-guest-pins-card.js
       - name: Build the review package
         run: |
           git archive --format=zip -o smartrent.zip HEAD:custom_components/smartrent
@@ -29,6 +30,7 @@ jobs:
           name: smartrent-review
           path: |
             smartrent.zip
+            www/smartrent-guest-pins-card.js
           if-no-files-found: error
 
   pre-commit:
