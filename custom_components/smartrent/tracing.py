@@ -16,6 +16,7 @@ import time
 from logging.handlers import RotatingFileHandler
 
 from smartrent.device import Device
+from smartrent.thermostat import Thermostat
 from smartrent.utils import Client
 
 _LOGGER = logging.getLogger(__name__)
@@ -86,9 +87,9 @@ def setup_file_log(config_dir: str) -> None:
     _LOGGER.info("SmartRent diagnostic log -> %s", path)
 
 
-def _wrap_fetch_state():
+def _wrap_fetch_state(device_class):
     """Log device online/offline transitions and fetch latency."""
-    original = Device._async_fetch_state
+    original = device_class._async_fetch_state
 
     @functools.wraps(original)
     async def wrapper(self: Device):
@@ -125,7 +126,7 @@ def _wrap_fetch_state():
             )
         return result
 
-    Device._async_fetch_state = wrapper
+    device_class._async_fetch_state = wrapper
 
 
 def _wrap_refresh_token():
@@ -154,12 +155,7 @@ def _wrap_refresh_token():
 
 
 def _wrap_ws_join_devices():
-    """Log updater-websocket connects, exposing reconnect churn.
-
-    The upstream reconnect loop never resets its retry counter, so its backoff
-    grows without bound (capped at 300s). The gap logged here is how that
-    degradation becomes visible.
-    """
+    """Record intervals between updater connections."""
     original = Client._async_ws_join_devices
 
     @functools.wraps(original)
@@ -203,7 +199,8 @@ def instrument() -> None:
     if _instrumented:
         return
 
-    _wrap_fetch_state()
+    _wrap_fetch_state(Device)
+    _wrap_fetch_state(Thermostat)
     _wrap_refresh_token()
     _wrap_ws_join_devices()
     _wrap_device_update()

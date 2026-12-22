@@ -22,14 +22,11 @@ import logging
 import time
 from typing import Any, Callable, Optional
 
-import websockets
-from homeassistant.util.ssl import get_default_context
 from smartrent.lock import DoorLock
 from smartrent.thermostat import Thermostat
 from smartrent.utils import (
     COMMAND_PAYLOAD,
     SMARTRENT_HUBS_URI,
-    SMARTRENT_WEBSOCKET_URI,
     Client,
     InvalidAuthError,
     SmartRentError,
@@ -37,6 +34,12 @@ from smartrent.utils import (
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
 from .tracing import ws_status
+from .updates import (
+    async_fetch_thermostat,
+    async_update_state_via_ws,
+    connect,
+    subscribe_device,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -52,12 +55,6 @@ TOKEN_SKEW_SECONDS = 120
 # After giving up on a command, keep watching this long for a late echo.
 LATE_ECHO_WINDOW = 120.0
 LATE_ECHO_POLL = 1.0
-
-# Resolved at import time -- Home Assistant imports integrations in an executor
-# thread, so this stays off the event loop. Without it websockets falls back to
-# ssl.create_default_context() inside the loop on every command, which HA flags
-# as a blocking call.
-_SSL_CONTEXT = get_default_context()
 
 _PATCHED = False
 
@@ -137,21 +134,8 @@ async def _async_send_payload(self: Client, device, payload: str) -> None:
     topic = f"devices:{device._device_id}"
     _LOGGER.info("sending payload %s", payload)
 
-    uri = SMARTRENT_WEBSOCKET_URI.format(self._token)
-    headers = {"Authorization": f"Bearer {self._token}"}
-
-    # websockets rejects an ssl argument on a ws:// URI, so only pass it for wss.
-    tls_kwargs = {"ssl": _SSL_CONTEXT} if uri.startswith("wss://") else {}
-
     opened = time.monotonic()
-    async with websockets.connect(
-        uri,
-        additional_headers=headers,
-        ping_interval=15,
-        ping_timeout=10,
-        close_timeout=5,
-        **tls_kwargs,
-    ) as websocket:
+    async with connect(self) as websocket:
         _LOGGER.debug("TRACE handshake ok topic=%s in %.0fms", topic, _ms_since(opened))
         await self._async_ws_joiner(websocket, device)
 
@@ -410,6 +394,9 @@ def apply_patches() -> None:
     if _PATCHED:
         return
 
+    Client._subscribe_device_to_updater = subscribe_device
+    Client._async_update_state_via_ws = async_update_state_via_ws
+    Thermostat._async_fetch_state = async_fetch_thermostat
     Client._async_send_payload = _async_send_payload
     Client._async_send_command = _async_send_command
     DoorLock.async_set_locked = _async_set_locked
