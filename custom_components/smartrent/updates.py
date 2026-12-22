@@ -46,22 +46,20 @@ def parse_lock(self: DoorLock, data: dict) -> None:
             self._notification = attr["state"]
 
 
-def watch_attribute(device, attribute: str, baseline):
+def watch_attribute(device, attribute: str):
     """Read only pushes received since this command, ignoring REST mirrors."""
     reports = vars(device).setdefault("_push_reports", {})
     initial = reports.get(attribute)
 
     def read():
         report = reports.get(attribute)
-        return baseline if report is initial else report[0]
+        return None if report is initial else report[0]
 
     return read
 
 
 def _apply_snapshot(device: Thermostat, data: dict) -> None:
     """Parse only supplied fields, using the same conversions as live events."""
-    if data.get("online") is False:
-        device._online = False
     attrs = data.get("attributes")
     if not isinstance(attrs, list) or not any(
         isinstance(attr, dict) and attr.get("name") == "mode" and attr.get("state")
@@ -70,9 +68,6 @@ def _apply_snapshot(device: Thermostat, data: dict) -> None:
         return
 
     device._name = data.get("name") or device._name
-    for key in ("online", "battery_level", "battery_powered"):
-        if key in data:
-            setattr(device, f"_{key}", data[key])
     for attr in attrs:
         if isinstance(attr, dict) and attr.get("state") is not None:
             device._update_parser(
@@ -80,16 +75,24 @@ def _apply_snapshot(device: Thermostat, data: dict) -> None:
             )
 
 
-async def async_fetch_thermostat(self: Thermostat) -> None:
+async def async_fetch_state(self: Thermostat | DoorLock) -> None:
     """Keep the last good state on partial REST responses, including reconnects."""
-    revision = getattr(self, "_event_revision", 0)
+    revision = self._revision = object()
     data = await self._client.async_get_device_data(self._device_id)
-    if getattr(self, "_event_revision", 0) != revision:
-        return  # A push arrived while REST was in flight.
+    if self._revision is not revision:
+        return  # A push or newer read arrived while REST was in flight.
     before = vars(self).copy()
     if isinstance(data, dict):
+        if isinstance(data.get("online"), bool):
+            self._online = data["online"]
+        for key in ("battery_level", "battery_powered"):
+            if key in data:
+                setattr(self, f"_{key}", data[key])
         try:
-            _apply_snapshot(self, data)
+            if isinstance(self, Thermostat):
+                _apply_snapshot(self, data)
+            else:
+                parse_lock(self, data)
         except (ValueError, OverflowError):
             # Roll back all synchronous parser changes before notifying HA.
             vars(self).update(before)
@@ -149,9 +152,14 @@ async def _dispatch(client: Client, raw) -> None:
     for device in tuple(client._subscribed_devices):
         if topic == f"devices:{device._device_id}":
             try:
-                device._event_revision = getattr(device, "_event_revision", 0) + 1
-                await device._update(payload)
                 name = payload.get("name")
+                if name == "locked":
+                    state = str(payload["last_read_state"]).lower()
+                    if state not in ("true", "false"):
+                        return
+                    payload["last_read_state"] = state
+                device._revision = object()
+                await device._update(payload)
                 if name in (
                     "mode",
                     "fan_mode",
@@ -159,8 +167,10 @@ async def _dispatch(client: Client, raw) -> None:
                     "cooling_setpoint",
                     "locked",
                 ):
-                    value = getattr(device, f"get_{name}")()
-                    vars(device).setdefault("_push_reports", {})[name] = (value,)
+                    getter = getattr(device, f"get_{name}", None)
+                    if getter:
+                        # A new tuple distinguishes a repeated value from no event.
+                        vars(device).setdefault("_push_reports", {})[name] = (getter(),)
             except (KeyError, TypeError, ValueError, OverflowError):
                 _LOGGER.warning("Invalid event for device %s", device._device_id)
 

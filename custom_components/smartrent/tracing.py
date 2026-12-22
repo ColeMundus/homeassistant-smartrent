@@ -16,6 +16,7 @@ import time
 from logging.handlers import RotatingFileHandler
 
 from smartrent.device import Device
+from smartrent.lock import DoorLock
 from smartrent.thermostat import Thermostat
 from smartrent.utils import Client
 
@@ -201,6 +202,7 @@ def instrument() -> None:
 
     _wrap_fetch_state(Device)
     _wrap_fetch_state(Thermostat)
+    _wrap_fetch_state(DoorLock)
     _wrap_refresh_token()
     _wrap_ws_join_devices()
     _wrap_device_update()

@@ -37,10 +37,9 @@ from .auth import async_refresh_token
 from .discovery import async_get_device_data, async_get_devices_data
 from .tracing import ws_status
 from .updates import (
-    async_fetch_thermostat,
+    async_fetch_state,
     async_update_state_via_ws,
     connect,
-    parse_lock,
     subscribe_device,
 )
 
@@ -387,10 +386,10 @@ def apply_patches() -> None:
     Client.async_get_device_data = async_get_device_data
     Client._subscribe_device_to_updater = subscribe_device
     Client._async_update_state_via_ws = async_update_state_via_ws
-    Thermostat._async_fetch_state = async_fetch_thermostat
+    Thermostat._async_fetch_state = async_fetch_state
     Client._async_send_payload = _async_send_payload
     Client._async_send_command = _async_send_command
-    DoorLock._fetch_state_helper = parse_lock
+    DoorLock._async_fetch_state = async_fetch_state
     DoorLock.async_set_locked = _async_set_locked
     Thermostat.async_set_heating_setpoint = _async_set_heating_setpoint
     Thermostat.async_set_cooling_setpoint = _async_set_cooling_setpoint

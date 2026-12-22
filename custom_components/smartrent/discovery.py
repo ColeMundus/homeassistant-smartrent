@@ -68,6 +68,14 @@ async def async_get_devices_data(self: Client) -> list[dict]:
     for device in devices:
         if not isinstance(device, dict) or not str(device.get("id")).isdecimal():
             continue
+        if device.get("type") not in (
+            "thermostat",
+            "entry_control",
+            "switch_binary",
+            "switch_multilevel",
+            "sensor_notification",
+        ):
+            continue
         if device.get("type") == "sensor_notification" and not isinstance(
             device.get("attributes"), list
         ):

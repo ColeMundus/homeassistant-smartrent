@@ -63,6 +63,20 @@ class TestUpdates(IsolatedAsyncioTestCase):
         self.assertEqual(self.device.get_mode(), "heat")
         self.callback.assert_called_once()
 
+    async def test_newer_read_wins_and_restores_availability(self):
+        self.device._online = False
+
+        async def older(_):
+            self.client.async_get_device_data.side_effect = None
+            self.client.async_get_device_data.return_value = {"online": True}
+            await self.device._async_fetch_state()
+            return {"online": False}
+
+        self.client.async_get_device_data.side_effect = older
+        await self.device._async_fetch_state()
+        self.assertTrue(self.device.get_online())
+        self.callback.assert_called_once()
+
     async def test_push_during_slow_rest_read_wins(self):
         async def slow_read(_):
             from custom_components.smartrent.updates import _dispatch

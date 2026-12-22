@@ -1,6 +1,7 @@
 """Platform for climate integration."""
 import asyncio
 import logging
+from dataclasses import dataclass
 from typing import Awaitable, Callable, Optional
 
 from homeassistant.components.climate import ClimateEntity
@@ -13,7 +14,7 @@ from homeassistant.components.climate.const import (
     HVACMode,
 )
 from homeassistant.const import ATTR_TEMPERATURE, UnitOfTemperature
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.device_registry import DeviceEntryType
 from smartrent import Thermostat
 from smartrent.utils import SmartRentError
@@ -60,6 +61,19 @@ SUPPORT_FAN = [FAN_ON, FAN_AUTO]
 SUPPORT_HVAC = [HVACMode.HEAT, HVACMode.COOL, HVACMode.OFF, HVACMode.HEAT_COOL]
 
 
+@dataclass(frozen=True)
+class _Command:
+    """A request and its own view of subsequent device reports."""
+
+    attribute: str
+    target: object
+    send: Callable[[], Awaitable[None]]
+    reported: Callable[[], object]
+
+    def __str__(self) -> str:
+        return f"{self.attribute}={self.target}"
+
+
 async def async_setup_entry(hass, entry, async_add_entities):
     """Setup climate platform."""
     client = hass.data[DOMAIN][entry.entry_id]
@@ -72,7 +86,7 @@ class SmartrentThermostat(ClimateEntity):
     def __init__(self, thermo: Thermostat) -> None:
         super().__init__()
         self.device = thermo
-        self._latest_command: dict[str, object] = {}
+        self._latest_command: dict[str, _Command] = {}
 
         self.device.start_updater()
         self.device.set_update_callback(self.async_schedule_update_ha_state)
@@ -105,23 +119,16 @@ class SmartrentThermostat(ClimateEntity):
     def supported_features(self):
         """Return the list of supported features."""
 
-        # binary list of supported features
-        supports_features = ClimateEntityFeature.TURN_ON | ClimateEntityFeature.TURN_OFF
-
-        fan_mode = self.device.get_fan_mode()
-        mode = self.device.get_mode()
-
-        if mode in ["auto", "off"]:
-            supports_features |= ClimateEntityFeature.TARGET_TEMPERATURE_RANGE
-
-        if mode in ["heat", "cool"]:
-            supports_features |= ClimateEntityFeature.TARGET_TEMPERATURE
-
-        # if fan has an active mode, assume fan option exists on thermostat
-        if fan_mode:
-            supports_features |= ClimateEntityFeature.FAN_MODE
-
-        return supports_features
+        # HA validates the target before applying a requested mode change.
+        features = (
+            ClimateEntityFeature.TURN_ON
+            | ClimateEntityFeature.TURN_OFF
+            | ClimateEntityFeature.TARGET_TEMPERATURE_RANGE
+            | ClimateEntityFeature.TARGET_TEMPERATURE
+        )
+        if self.device.get_fan_mode():
+            features |= ClimateEntityFeature.FAN_MODE
+        return features
 
     @property
     def native_temperature_unit(self):
@@ -147,8 +154,7 @@ class SmartrentThermostat(ClimateEntity):
             return self.device.get_cooling_setpoint()
         elif self.device.get_mode() == "heat":
             return self.device.get_heating_setpoint()
-        else:
-            return self.device.get_current_temp()
+        return None
 
     # Older HA releases read the original property names.
     if not hasattr(ClimateEntity, "native_temperature_unit"):
@@ -190,40 +196,22 @@ class SmartrentThermostat(ClimateEntity):
         return SUPPORT_HVAC
 
     async def _async_send(
-        self,
-        what: str,
-        send: Callable[[], Awaitable[None]],
-        confirm: Optional[
-            tuple[Callable[[], object], object, Callable[[object], str]]
-        ] = None,
+        self, attribute: str, target: object, send: Callable[[], Awaitable[None]]
     ) -> None:
-        """Send a command, surfacing delivery failures to the caller.
-
-        ``confirm``, if given, is ``(getter, target, describe)``: a
-        background task polls ``getter()`` against ``target``, resends once
-        without an echo, and logs loudly -- with hub status -- if the hub
-        still never applied the change, without blocking this call.
-        """
-        baseline = confirm[0]() if confirm else None
-        command = object()
-        attribute = what.partition("=")[0]
-        self._latest_command[attribute] = command
-        reported = watch_attribute(
-            self.device, "mode" if attribute == "hvac_mode" else attribute, baseline
+        """Start observing before sending so fast echoes are not lost."""
+        command = _Command(
+            attribute, target, send, watch_attribute(self.device, attribute)
         )
+        self._latest_command[attribute] = command
         try:
             await send()
         except SmartRentError as err:
-            raise HomeAssistantError(f"{self.name}: {what} failed: {err}") from err
+            raise HomeAssistantError(f"{self.name}: {command} failed: {err}") from err
 
-        if confirm is not None:
-            _, target, describe = confirm
-            self.hass.async_create_task(
-                self._async_confirm_background(
-                    what, send, command, baseline, reported, target, describe
-                ),
-                name=f"smartrent confirm {what}",
-            )
+        self.hass.async_create_task(
+            self._async_confirm_background(command),
+            name=f"smartrent confirm {command}",
+        )
 
     async def async_will_remove_from_hass(self) -> None:
         """Prevent an outstanding confirmation from resending after unload."""
@@ -231,165 +219,98 @@ class SmartrentThermostat(ClimateEntity):
         self.device.unset_update_callback(self.async_schedule_update_ha_state)
         await super().async_will_remove_from_hass()
 
-    @staticmethod
-    async def _async_wait_for_echo(
-        what: str, getter: Callable[[], object], target: object, timeout: float
-    ) -> bool:
-        """Wait for the hub's own report that ``getter()`` reached ``target``."""
-        loop = asyncio.get_running_loop()
-        started = loop.time()
-        while loop.time() < started + timeout:
-            if getter() == target:
-                _LOGGER.debug(
-                    "TRACE confirm OK %s via websocket echo in %.1fs",
-                    what,
-                    loop.time() - started,
-                )
-                return True
-            await asyncio.sleep(CONFIRM_POLL_INTERVAL)
-        return False
-
-    async def _async_confirm_background(
-        self,
-        what: str,
-        send: Callable[[], Awaitable[None]],
-        command: object,
-        baseline: object,
-        getter: Callable[[], object],
-        target: object,
-        describe: Callable[[object], str],
-    ) -> None:
-        """Best-effort, non-blocking check that a command actually landed.
-
-        SmartRent's cloud can acknowledge a command the physical hub never
-        applies -- the delivery check in patches.py only confirms the cloud
-        accepted it, not that the hardware moved. REST cannot settle it either,
-        since the cloud reports the requested value until the hub overrides it.
-        """
+    async def _async_confirm_background(self, command: _Command) -> None:
+        """Stop on any newer command or device report, including manual edits."""
         loop = asyncio.get_running_loop()
         sent_at = loop.time()
-        if await self._async_wait_for_echo(what, getter, target, CONFIRM_TIMEOUT):
-            return
 
-        _LOGGER.warning(
-            "TRACE confirm no websocket echo for %s after %.0fs",
-            what,
-            CONFIRM_TIMEOUT,
-        )
-        await async_log_no_echo(self.device, f"confirm-timeout {what}")
+        def finished() -> bool:
+            if self._latest_command.get(command.attribute) is not command:
+                return True
+            actual = command.reported()
+            if actual is None:
+                return False
+            if actual == command.target:
+                _LOGGER.debug("TRACE confirm OK %s via websocket echo", command)
+            else:
+                _LOGGER.warning("Device reported %s after %s", actual, command)
+            return True
 
-        # A resend must never undo something newer: a later command for this
-        # attribute (HomeKit slider drags), or a change made at the thermostat.
-        attribute = what.partition("=")[0]
-        if self._latest_command.get(attribute) is not command or getter() != baseline:
-            _LOGGER.debug("TRACE confirm %s superseded, not resending", what)
-            return
+        for attempt, timeout in enumerate((CONFIRM_TIMEOUT, RESEND_CONFIRM_TIMEOUT)):
+            deadline = loop.time() + timeout
+            while loop.time() < deadline:
+                if finished():
+                    return
+                await asyncio.sleep(CONFIRM_POLL_INTERVAL)
+            if finished():
+                return
+            if attempt == 0:
+                await async_log_no_echo(self.device, f"confirm-timeout {command}")
+                if finished():
+                    return
+                try:
+                    await command.send()
+                except (SmartRentError, OSError) as err:
+                    _LOGGER.error(
+                        "Resend failed for %s (%s)", command, type(err).__name__
+                    )
+                    return
 
-        try:
-            await send()
-        except (SmartRentError, OSError) as err:
-            _LOGGER.error("TRACE confirm FAILED %s -- resend failed: %s", what, err)
-            return
-
-        if await self._async_wait_for_echo(
-            what, getter, target, RESEND_CONFIRM_TIMEOUT
-        ):
-            _LOGGER.warning(
-                "TRACE resend OK %s, %.1fs after the first send",
-                what,
-                loop.time() - sent_at,
-            )
-            return
-
-        _LOGGER.error(
-            "TRACE confirm FAILED %s -- hub never applied it (%s)",
-            what,
-            describe(getter()),
-        )
+        _LOGGER.error("No device report after resending %s", command)
         self.hass.async_create_background_task(
-            async_watch_late_echo(self.device, what, getter, target, sent_at),
-            name=f"smartrent late echo {what}",
+            async_watch_late_echo(
+                self.device, str(command), command.reported, command.target, sent_at
+            ),
+            name=f"smartrent late echo {command}",
         )
 
     async def async_set_hvac_mode(self, hvac_mode):
-        """Set new target operation mode."""
-        smartrent_hvac_mode = HA_HVAC_MODE_TO_SMARTRENT.get(hvac_mode)
-
-        await self._async_send(
-            f"hvac_mode={hvac_mode}",
-            lambda: self.device.async_set_mode(smartrent_hvac_mode),
-            confirm=(
-                self.device.get_mode,
-                smartrent_hvac_mode,
-                lambda actual: f"requested mode={smartrent_hvac_mode} actual={actual}",
-            ),
-        )
+        """Set a supported operating mode."""
+        mode = HA_HVAC_MODE_TO_SMARTRENT[hvac_mode]
+        await self._async_send("mode", mode, lambda: self.device.async_set_mode(mode))
 
     @property
     def hvac_action(self) -> Optional[HVACAction]:
         """Return the current running hvac operation ie. cooling, heating, off"""
         return SMARTRENT_HVAC_ACTION_TO_HA.get(self.device.get_operating_state())
 
-    @staticmethod
-    def _setpoint_confirm(attribute: str, requested, getter: Callable[[], object]):
-        """Build a ``confirm`` tuple for a setpoint. The hub stores whole
-        degrees and rounds what it is sent (78.98 comes back as 79), so the
-        target must match that or a legitimate confirmation would never
-        compare equal."""
-        target = round(float(requested))
-        return (
-            getter,
-            target,
-            lambda actual: f"requested {attribute}={target} actual={actual}",
-        )
-
     async def _async_set_cooling_setpoint(self, value) -> None:
         value = round(float(value))
         await self._async_send(
-            f"cooling_setpoint={value}",
+            "cooling_setpoint",
+            value,
             lambda: self.device.async_set_cooling_setpoint(value),
-            confirm=self._setpoint_confirm(
-                "cooling_setpoint", value, self.device.get_cooling_setpoint
-            ),
         )
 
     async def _async_set_heating_setpoint(self, value) -> None:
         value = round(float(value))
         await self._async_send(
-            f"heating_setpoint={value}",
+            "heating_setpoint",
+            value,
             lambda: self.device.async_set_heating_setpoint(value),
-            confirm=self._setpoint_confirm(
-                "heating_setpoint", value, self.device.get_heating_setpoint
-            ),
         )
 
     async def async_set_temperature(self, **kwargs):
-        mode = self.device.get_mode()
-
-        # climate.set_temperature carries hvac_mode here instead of calling
-        # async_set_hvac_mode. get_mode() stays stale until the hub echoes, so
-        # the setpoint below follows the requested mode, not the reported one.
-        hvac_mode = kwargs.get(ATTR_HVAC_MODE)
-        if hvac_mode:
-            requested_mode = HA_HVAC_MODE_TO_SMARTRENT.get(hvac_mode)
-            if requested_mode != mode:
-                await self.async_set_hvac_mode(hvac_mode)
-            mode = requested_mode
-
+        """Route the setpoint using the requested mode while its echo is pending."""
+        requested = kwargs.get(ATTR_HVAC_MODE)
+        current = self.device.get_mode()
+        mode = HA_HVAC_MODE_TO_SMARTRENT[requested] if requested else current
         temperature = kwargs.get(ATTR_TEMPERATURE)
-        if temperature:
+        if temperature is not None and mode not in ("heat", "cool"):
+            raise ServiceValidationError(
+                "Choose heat or cool for one target, or set both range limits."
+            )
+        if requested and mode != current:
+            await self.async_set_hvac_mode(requested)
+        if temperature is not None:
             if mode == "cool":
                 await self._async_set_cooling_setpoint(temperature)
             else:
                 await self._async_set_heating_setpoint(temperature)
-
-        tt_high = kwargs.get("target_temp_high")
-        if tt_high:
-            await self._async_set_cooling_setpoint(tt_high)
-
-        tt_low = kwargs.get("target_temp_low")
-        if tt_low:
-            await self._async_set_heating_setpoint(tt_low)
+        if (high := kwargs.get("target_temp_high")) is not None:
+            await self._async_set_cooling_setpoint(high)
+        if (low := kwargs.get("target_temp_low")) is not None:
+            await self._async_set_heating_setpoint(low)
 
     @property
     def fan_mode(self):
@@ -400,17 +321,9 @@ class SmartrentThermostat(ClimateEntity):
 
     async def async_set_fan_mode(self, fan_mode):
         """Set fan mode."""
-        smartrent_fan_mode = HA_FAN_TO_SMART_RENT.get(fan_mode)
-
+        mode = HA_FAN_TO_SMART_RENT[fan_mode]
         await self._async_send(
-            f"fan_mode={fan_mode}",
-            lambda: self.device.async_set_fan_mode(smartrent_fan_mode),
-            confirm=(
-                self.device.get_fan_mode,
-                smartrent_fan_mode,
-                lambda actual: f"requested fan_mode={smartrent_fan_mode} "
-                f"actual={actual}",
-            ),
+            "fan_mode", mode, lambda: self.device.async_set_fan_mode(mode)
         )
 
     @property

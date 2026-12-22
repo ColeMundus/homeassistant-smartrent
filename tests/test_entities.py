@@ -70,20 +70,21 @@ class TestEntities(IsolatedAsyncioTestCase):
         device = Thermostat(7, client)
         client._subscribed_devices.add(device)
         device._mode = "heat"
-        read = watch_attribute(device, "mode", device.get_mode())
+        read = watch_attribute(device, "mode")
         with patch.object(
             client,
             "async_get_device_data",
             return_value={"attributes": [{"name": "mode", "state": "cool"}]},
         ):
             await device._async_fetch_state()
-        self.assertEqual(read(), "heat")
+        self.assertIsNone(read())
         await _dispatch(
             client,
             '[null,null,"devices:7","update",{"type":"attr",'
             '"name":"mode","last_read_state":"cool"}]',
         )
         self.assertEqual(read(), "cool")
+        self.assertIsNone(watch_attribute(device, "mode")())
 
     async def test_lock_missing_notification(self):
         from smartrent import DoorLock
@@ -92,12 +93,18 @@ class TestEntities(IsolatedAsyncioTestCase):
         client = Client("user", "pass", Mock())
         device = DoorLock(8, client)
         device._locked = True
-        device._fetch_state_helper({"attributes": [{"name": "battery", "state": "80"}]})
-        self.assertTrue(device.get_locked())
-        device._fetch_state_helper(
-            {"attributes": [{"name": "locked", "state": "false"}]}
-        )
-        self.assertFalse(device.get_locked())
+        with patch.object(
+            client,
+            "async_get_device_data",
+            side_effect=[
+                {"attributes": [{"name": "battery", "state": "80"}]},
+                {"attributes": [{"name": "locked", "state": "false"}]},
+            ],
+        ):
+            await device._async_fetch_state()
+            self.assertTrue(device.get_locked())
+            await device._async_fetch_state()
+            self.assertFalse(device.get_locked())
 
     async def test_uncertain_lock_command_is_never_replayed(self):
         from smartrent import DoorLock
@@ -118,3 +125,27 @@ class TestEntities(IsolatedAsyncioTestCase):
                 await device.async_set_locked(False)
         send.assert_awaited_once()
         self.assertTrue(device.get_locked())
+
+    async def test_ha_service_can_switch_from_off_or_auto_to_cooling(self):
+        from homeassistant.components.climate.services import (
+            _async_service_temperature_set,
+        )
+        from homeassistant.const import UnitOfTemperature
+
+        apply_patches()
+        client = Client("user", "pass", Mock())
+        device = Thermostat(7, client)
+        with patch.object(device, "start_updater"):
+            entity = SmartrentThermostat(device)
+        entity.hass = Mock()
+        entity.hass.config.units.temperature_unit = UnitOfTemperature.FAHRENHEIT
+        entity.hass.async_create_task.side_effect = lambda coro, **kwargs: coro.close()
+        call = Mock(data={"hvac_mode": "cool", "temperature": 75})
+        for mode in ("off", "auto"):
+            device._mode = mode
+            with patch.object(client, "_async_send_command") as send:
+                await _async_service_temperature_set(entity, call)
+                self.assertEqual(
+                    [x.kwargs["value"] for x in send.await_args_list], ["cool", "75"]
+                )
+                self.assertEqual(device.get_mode(), mode)

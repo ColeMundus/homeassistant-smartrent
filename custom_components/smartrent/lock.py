@@ -95,7 +95,7 @@ class SmartrentLock(LockEntity):
         action = "lock" if locked else "unlock"
         if self._pending is not None:
             raise HomeAssistantError("A lock command is already pending")
-        reported = watch_attribute(self.device, "locked", None)
+        reported = watch_attribute(self.device, "locked")
         self._pending = locked
         self.async_write_ha_state()
         try:

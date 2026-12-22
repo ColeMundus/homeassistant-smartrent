@@ -35,11 +35,16 @@ class TestDiscovery(IsolatedAsyncioTestCase):
             ),
             response({"records": [{"id": 6, "type": "thermostat"}], "total_pages": 2}),
             response(
+                {"name": "Office", "attributes": [{"name": "mode", "state": "off"}]}
+            ),
+            response(
                 {"name": "Hall", "attributes": [{"name": "mode", "state": "cool"}]}
             ),
         ]
         await self.api.async_fetch_devices()
-        self.assertEqual([t.get_name() for t in self.api.get_thermostats()], ["Hall"])
+        self.assertEqual(
+            [t.get_name() for t in self.api.get_thermostats()], ["Office", "Hall"]
+        )
         self.assertTrue(
             self.session.get.call_args_list[4]
             .args[0]
