@@ -20,6 +20,7 @@ from smartrent.utils import SmartRentError
 
 from .const import CONFIGURATION_URL, DOMAIN, PROPER_NAME
 from .patches import async_log_no_echo, async_watch_late_echo
+from .updates import watch_attribute
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -205,20 +206,30 @@ class SmartrentThermostat(ClimateEntity):
         """
         baseline = confirm[0]() if confirm else None
         command = object()
-        self._latest_command[what.partition("=")[0]] = command
+        attribute = what.partition("=")[0]
+        self._latest_command[attribute] = command
+        reported = watch_attribute(
+            self.device, "mode" if attribute == "hvac_mode" else attribute, baseline
+        )
         try:
             await send()
         except SmartRentError as err:
             raise HomeAssistantError(f"{self.name}: {what} failed: {err}") from err
 
         if confirm is not None:
-            getter, target, describe = confirm
+            _, target, describe = confirm
             self.hass.async_create_task(
                 self._async_confirm_background(
-                    what, send, command, baseline, getter, target, describe
+                    what, send, command, baseline, reported, target, describe
                 ),
                 name=f"smartrent confirm {what}",
             )
+
+    async def async_will_remove_from_hass(self) -> None:
+        """Prevent an outstanding confirmation from resending after unload."""
+        self._latest_command.clear()
+        self.device.unset_update_callback(self.async_schedule_update_ha_state)
+        await super().async_will_remove_from_hass()
 
     @staticmethod
     async def _async_wait_for_echo(

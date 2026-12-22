@@ -7,6 +7,7 @@ import random
 
 import websockets
 from homeassistant.util.ssl import get_default_context
+from smartrent.lock import DoorLock
 from smartrent.thermostat import Thermostat
 from smartrent.utils import SMARTRENT_WEBSOCKET_URI, Client, InvalidAuthError
 from websockets.exceptions import ConnectionClosed, InvalidStatus
@@ -30,6 +31,31 @@ def connect(client: Client):
         max_size=256 * 1024,
         **({"ssl": _SSL_CONTEXT} if uri.startswith("wss://") else {}),
     )
+
+
+def parse_lock(self: DoorLock, data: dict) -> None:
+    """A missing notification is not a change in bolt position."""
+    self._name = data.get("name") or self._name
+    for attr in data.get("attributes") or []:
+        if not isinstance(attr, dict) or attr.get("state") is None:
+            continue
+        name = attr.get("name")
+        if name == "locked" and attr["state"] in ("true", "false", True, False):
+            self._locked = str(attr["state"]).lower() == "true"
+        elif name == "notifications":
+            self._notification = attr["state"]
+
+
+def watch_attribute(device, attribute: str, baseline):
+    """Read only pushes received since this command, ignoring REST mirrors."""
+    reports = vars(device).setdefault("_push_reports", {})
+    initial = reports.get(attribute)
+
+    def read():
+        report = reports.get(attribute)
+        return baseline if report is initial else report[0]
+
+    return read
 
 
 def _apply_snapshot(device: Thermostat, data: dict) -> None:
@@ -114,13 +140,27 @@ async def _dispatch(client: Client, raw) -> None:
         and payload.get("status") == "error"
     ):
         raise InvalidAuthError("SmartRent channel closed or rejected")
-    if not isinstance(payload, dict) or not payload.get("type"):
+    if (
+        not isinstance(payload, dict)
+        or not payload.get("type")
+        or payload.get("last_read_state") is None
+    ):
         return
     for device in tuple(client._subscribed_devices):
         if topic == f"devices:{device._device_id}":
             try:
                 device._event_revision = getattr(device, "_event_revision", 0) + 1
                 await device._update(payload)
+                name = payload.get("name")
+                if name in (
+                    "mode",
+                    "fan_mode",
+                    "heating_setpoint",
+                    "cooling_setpoint",
+                    "locked",
+                ):
+                    value = getattr(device, f"get_{name}")()
+                    vars(device).setdefault("_push_reports", {})[name] = (value,)
             except (KeyError, TypeError, ValueError, OverflowError):
                 _LOGGER.warning("Invalid event for device %s", device._device_id)
 

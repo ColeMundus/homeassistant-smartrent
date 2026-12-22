@@ -61,3 +61,60 @@ class TestEntities(IsolatedAsyncioTestCase):
         self.assertEqual(entity.hvac_mode, HVACMode.HEAT)
         self.assertEqual(entity.native_target_temperature, 69)
         self.assertEqual(entity.native_target_temperature_high, 75)
+
+    async def test_rest_mirror_is_not_a_mode_echo(self):
+        from custom_components.smartrent.updates import _dispatch, watch_attribute
+
+        apply_patches()
+        client = Client("user", "pass", Mock())
+        device = Thermostat(7, client)
+        client._subscribed_devices.add(device)
+        device._mode = "heat"
+        read = watch_attribute(device, "mode", device.get_mode())
+        with patch.object(
+            client,
+            "async_get_device_data",
+            return_value={"attributes": [{"name": "mode", "state": "cool"}]},
+        ):
+            await device._async_fetch_state()
+        self.assertEqual(read(), "heat")
+        await _dispatch(
+            client,
+            '[null,null,"devices:7","update",{"type":"attr",'
+            '"name":"mode","last_read_state":"cool"}]',
+        )
+        self.assertEqual(read(), "cool")
+
+    async def test_lock_missing_notification(self):
+        from smartrent import DoorLock
+
+        apply_patches()
+        client = Client("user", "pass", Mock())
+        device = DoorLock(8, client)
+        device._locked = True
+        device._fetch_state_helper({"attributes": [{"name": "battery", "state": "80"}]})
+        self.assertTrue(device.get_locked())
+        device._fetch_state_helper(
+            {"attributes": [{"name": "locked", "state": "false"}]}
+        )
+        self.assertFalse(device.get_locked())
+
+    async def test_uncertain_lock_command_is_never_replayed(self):
+        from smartrent import DoorLock
+
+        from custom_components.smartrent.patches import SmartRentCommandError
+
+        apply_patches()
+        client = Client("user", "pass", Mock())
+        device = DoorLock(8, client)
+        device._locked = True
+        with (
+            patch.object(client, "_async_refresh_token"),
+            patch.object(
+                client, "_async_send_payload", side_effect=TimeoutError
+            ) as send,
+        ):
+            with self.assertRaises(SmartRentCommandError):
+                await device.async_set_locked(False)
+        send.assert_awaited_once()
+        self.assertTrue(device.get_locked())

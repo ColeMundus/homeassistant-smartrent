@@ -40,6 +40,7 @@ from .updates import (
     async_fetch_thermostat,
     async_update_state_via_ws,
     connect,
+    parse_lock,
     subscribe_device,
 )
 
@@ -102,7 +103,7 @@ async def _async_await_reply(
             return payload if isinstance(payload, dict) else {}
 
         if event in ("phx_error", "phx_close"):
-            raise SmartRentCommandError(f"channel {event} on {topic}: {payload}")
+            raise SmartRentCommandError(f"channel {event} on {topic}")
 
 
 def _ms_since(started: float) -> float:
@@ -134,7 +135,6 @@ async def _async_send_payload(self: Client, device, payload: str) -> None:
     Replaces ``Client._async_send_payload``.
     """
     topic = f"devices:{device._device_id}"
-    _LOGGER.info("sending payload %s", payload)
 
     opened = time.monotonic()
     async with connect(self) as websocket:
@@ -148,7 +148,7 @@ async def _async_send_payload(self: Client, device, payload: str) -> None:
                 f"no join ack for {topic} within {JOIN_ACK_TIMEOUT:.0f}s"
             )
         if join_reply.get("status") != "ok":
-            raise SmartRentCommandError(f"join rejected for {topic}: {join_reply}")
+            raise SmartRentCommandError(f"join rejected for {topic}")
         _LOGGER.debug("TRACE join ack ok topic=%s in %.0fms", topic, _ms_since(joined))
 
         await websocket.send(payload)
@@ -156,7 +156,7 @@ async def _async_send_payload(self: Client, device, payload: str) -> None:
         sent = time.monotonic()
         reply = await _async_await_reply(websocket, topic, COMMAND_GRACE_SECONDS)
         if reply is not None and reply.get("status") != "ok":
-            raise SmartRentCommandError(f"command rejected on {topic}: {reply}")
+            raise SmartRentCommandError(f"command rejected on {topic}")
         _LOGGER.debug(
             "TRACE command accepted topic=%s reply=%s in %.0fms",
             topic,
@@ -190,48 +190,34 @@ async def _async_send_command(
     _LOGGER.debug("TRACE command START %s %s", label, _ttl(self))
     await _async_refresh_if_stale(self)
 
-    last_exc: Optional[Exception] = None
-    for attempt in range(COMMAND_ATTEMPTS):
+    # A lost reply is ambiguous. Never repeat a bolt command automatically.
+    attempts = 1 if isinstance(device, DoorLock) else COMMAND_ATTEMPTS
+    for attempt in range(1, attempts + 1):
         try:
             await self._async_send_payload(device, payload)
             _LOGGER.debug(
                 "TRACE command DELIVERED %s on attempt %s/%s in %.0fms %s",
                 label,
-                attempt + 1,
-                COMMAND_ATTEMPTS,
+                attempt,
+                attempts,
                 _ms_since(started),
                 _ttl(self),
             )
             return
         except _RETRYABLE as exc:
-            last_exc = exc
             _LOGGER.warning(
-                "TRACE command FAILED %s attempt %s/%s after %.0fms %s: %s: %s",
+                "TRACE command FAILED %s attempt %s/%s (%s)",
                 label,
-                attempt + 1,
-                COMMAND_ATTEMPTS,
-                _ms_since(started),
-                _ttl(self),
+                attempt,
+                attempts,
                 type(exc).__name__,
-                exc,
             )
-            if attempt + 1 < COMMAND_ATTEMPTS:
-                await _async_force_refresh(self)
-                await asyncio.sleep(RETRY_DELAY_SECONDS)
-
-    _LOGGER.error(
-        "TRACE command GAVE UP %s after %s attempts / %.0fms %s -- last error %s: %s",
-        label,
-        COMMAND_ATTEMPTS,
-        _ms_since(started),
-        _ttl(self),
-        type(last_exc).__name__,
-        last_exc,
-    )
-    raise SmartRentCommandError(
-        f"could not send {attribute_name}={value} to {device._name} "
-        f"after {COMMAND_ATTEMPTS} attempts: {last_exc}"
-    ) from last_exc
+            if attempt == attempts:
+                raise SmartRentCommandError(
+                    f"Could not confirm {attribute_name} for {device._name}"
+                ) from None
+            await _async_force_refresh(self)
+            await asyncio.sleep(RETRY_DELAY_SECONDS)
 
 
 async def async_log_hub_status(client: Client, context: str) -> None:
@@ -404,6 +390,7 @@ def apply_patches() -> None:
     Thermostat._async_fetch_state = async_fetch_thermostat
     Client._async_send_payload = _async_send_payload
     Client._async_send_command = _async_send_command
+    DoorLock._fetch_state_helper = parse_lock
     DoorLock.async_set_locked = _async_set_locked
     Thermostat.async_set_heating_setpoint = _async_set_heating_setpoint
     Thermostat.async_set_cooling_setpoint = _async_set_cooling_setpoint

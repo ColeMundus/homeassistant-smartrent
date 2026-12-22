@@ -3,7 +3,7 @@ import asyncio
 import logging
 from typing import Any, Optional, Union
 
-from homeassistant.components.lock import LockEntity, LockEntityFeature
+from homeassistant.components.lock import LockEntity
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.device_registry import DeviceEntryType
 from smartrent import DoorLock
@@ -11,18 +11,12 @@ from smartrent.utils import SmartRentError
 
 from .const import CONFIGURATION_URL, PROPER_NAME
 from .patches import async_log_no_echo, async_watch_late_echo
+from .updates import watch_attribute
 
 _LOGGER = logging.getLogger(__name__)
 
-# Every websocket echo observed in testing and production arrived within
-# 0-4.5s; REST fallback itself resolves in ~100-200ms once triggered. 15s was
-# needlessly conservative and is exactly what made a hub-side hiccup feel like
-# "the lock doesn't respond" -- the command was retried and eventually
-# confirmed correctly, just after a much longer wait than necessary.
-CONFIRM_TIMEOUT = 6.0
-# Slow echoes have landed up to 14s after the first send, so the resend gets
-# the rest of that window rather than failing a command that is still in flight.
-RESEND_CONFIRM_TIMEOUT = 10.0
+# Wait through the late-echo window without repeating an uncertain bolt command.
+CONFIRM_TIMEOUT = 16.0
 CONFIRM_POLL_INTERVAL = 0.5
 
 
@@ -38,16 +32,10 @@ class SmartrentLock(LockEntity):
     def __init__(self, lock: DoorLock) -> None:
         super().__init__()
         self.device = lock
-        self._attr_supported_features = LockEntityFeature.OPEN
         self._pending: Optional[bool] = None
 
         self.device.start_updater()
         self.device.set_update_callback(self.async_schedule_update_ha_state)
-
-    @property
-    def supported_features(self):
-        """Flag supported features."""
-        return LockEntityFeature.OPEN
 
     @property
     def should_poll(self):
@@ -105,26 +93,29 @@ class SmartrentLock(LockEntity):
         Raises so callers see a failure instead of a silently dropped command.
         """
         action = "lock" if locked else "unlock"
+        if self._pending is not None:
+            raise HomeAssistantError("A lock command is already pending")
+        reported = watch_attribute(self.device, "locked", None)
         self._pending = locked
         self.async_write_ha_state()
         try:
             await self.device.async_set_locked(locked)
-            if not await self._async_confirm(locked):
-                raise HomeAssistantError(
-                    f"{self.name}: lock did not confirm {action} after resending"
-                )
+            if not await self._async_confirm(locked, reported):
+                raise HomeAssistantError(f"{self.name}: lock did not confirm {action}")
         except SmartRentError as err:
             raise HomeAssistantError(f"{self.name}: {action} failed: {err}") from err
         finally:
             self._pending = None
             self.async_write_ha_state()
 
-    async def _async_wait_for_echo(self, locked: bool, timeout: float) -> bool:
+    async def _async_wait_for_echo(
+        self, locked: bool, timeout: float, reported
+    ) -> bool:
         """Wait for the lock's own report that it reached ``locked``."""
         loop = asyncio.get_running_loop()
         started = loop.time()
         while loop.time() < started + timeout:
-            if self.device.get_locked() is locked:
+            if reported() is locked:
                 _LOGGER.debug(
                     "TRACE confirm OK locked=%s via websocket echo in %.1fs",
                     locked,
@@ -134,41 +125,21 @@ class SmartrentLock(LockEntity):
             await asyncio.sleep(CONFIRM_POLL_INTERVAL)
         return False
 
-    async def _async_confirm(self, locked: bool) -> bool:
-        """Wait for the websocket echo, resending the command once without it.
-
-        REST cannot stand in for the echo: SmartRent's cloud reports the
-        requested value once it accepts a command, even if the lock never
-        moved. Resending is safe because the command is idempotent.
-        """
-        loop = asyncio.get_running_loop()
-        sent_at = loop.time()
-        if await self._async_wait_for_echo(locked, CONFIRM_TIMEOUT):
+    async def _async_confirm(self, locked: bool, reported) -> bool:
+        """A lost acknowledgement does not mean the bolt failed to move."""
+        sent_at = asyncio.get_running_loop().time()
+        if await self._async_wait_for_echo(locked, CONFIRM_TIMEOUT, reported):
             return True
 
-        _LOGGER.warning(
-            "TRACE confirm no websocket echo for locked=%s after %.0fs -- resending",
-            locked,
-            CONFIRM_TIMEOUT,
-        )
         await async_log_no_echo(self.device, f"confirm-timeout locked={locked}")
-        await self.device.async_set_locked(locked)
-        if await self._async_wait_for_echo(locked, RESEND_CONFIRM_TIMEOUT):
-            _LOGGER.warning(
-                "TRACE resend OK locked=%s, %.1fs after the first send",
-                locked,
-                loop.time() - sent_at,
-            )
+        if reported() is locked:
             return True
-
-        _LOGGER.error(
-            "TRACE confirm FAILED locked=%s -- no echo after resending", locked
-        )
+        _LOGGER.error("TRACE confirm FAILED locked=%s -- no echo", locked)
         self.hass.async_create_background_task(
             async_watch_late_echo(
                 self.device,
                 f"locked={locked}",
-                self.device.get_locked,
+                reported,
                 locked,
                 sent_at,
             ),
