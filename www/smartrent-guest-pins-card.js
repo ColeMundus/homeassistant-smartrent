@@ -498,6 +498,8 @@ class SmartRentGuestPinsCard extends HTMLElement {
           margin: 10px 0;
         }
         .badge {
+          flex-shrink: 0;
+          white-space: nowrap;
           padding: 5px 8px;
           border-radius: 999px;
           background: var(--secondary-background-color);

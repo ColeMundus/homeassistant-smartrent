@@ -31,6 +31,10 @@ data:
 
 The example assumes Home Assistant displays Fahrenheit. The thermostat reports whole degrees Fahrenheit. Home Assistant converts display units. The entity waits for reported state, so a successful service call can precede a visible change.
 
+## Guest access
+
+Administrators can [manage guest PINs](GUEST_ACCESS.md) through four actions and an optional dashboard card. Test with a supervised account before relying on it for access.
+
 ## Troubleshooting
 
 - If an account needs a new code, use the reauthentication prompt. Reload the integration after a network outage if devices stay unavailable.
