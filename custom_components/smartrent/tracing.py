@@ -1,19 +1,8 @@
-"""Observability for the SmartRent integration.
+"""Observe SmartRent events using the configured Home Assistant log level."""
 
-Everything here is read-only instrumentation: it wraps client methods to record
-what happened and never changes behaviour. It exists because the failure we are
-chasing -- SmartRent intermittently stops accepting commands -- left almost no
-trace in the logs, and the periodic reload masked it before it could be observed.
-
-Output goes to ``/config/smartrent_diagnostic.log`` (rotating, 4 x 2 MB) as well
-as the normal Home Assistant log. The separate file matters because
-``home-assistant.log`` keeps only one backup and rotates on every restart, so a
-trace from an overnight failure is easily lost.
-"""
 import functools
 import logging
 import time
-from logging.handlers import RotatingFileHandler
 
 from smartrent.device import Device
 from smartrent.lock import DoorLock
@@ -22,15 +11,6 @@ from smartrent.utils import Client
 
 _LOGGER = logging.getLogger(__name__)
 
-DIAGNOSTIC_FILENAME = "smartrent_diagnostic.log"
-MAX_BYTES = 2_000_000
-BACKUP_COUNT = 3
-# Loggers whose records are mirrored into the diagnostic file.
-TRACED_LOGGERS = ("smartrent", "custom_components.smartrent")
-
-_FORMAT = "%(asctime)s %(levelname)-7s [%(name)s] %(message)s"
-
-_handler: RotatingFileHandler | None = None
 _instrumented = False
 
 # Populated by the instrumentation below.
@@ -62,32 +42,6 @@ def ws_status() -> str:
     return f"{connected}, last event {now - _last_ws_event:.0f}s ago"
 
 
-def setup_file_log(config_dir: str) -> None:
-    """Mirror the smartrent loggers into a dedicated rotating file."""
-    global _handler
-    if _handler is not None:
-        return
-
-    path = f"{config_dir}/{DIAGNOSTIC_FILENAME}"
-    handler = RotatingFileHandler(
-        path, maxBytes=MAX_BYTES, backupCount=BACKUP_COUNT, encoding="utf-8"
-    )
-    handler.setFormatter(logging.Formatter(_FORMAT))
-    handler.setLevel(logging.DEBUG)
-
-    for name in TRACED_LOGGERS:
-        logger = logging.getLogger(name)
-        logger.addHandler(handler)
-        # The logger's own level still gates records; configuration.yaml sets
-        # these to debug. Guard against an effective level that would drop
-        # everything we care about.
-        if logger.level > logging.DEBUG or logger.level == logging.NOTSET:
-            logger.setLevel(logging.DEBUG)
-
-    _handler = handler
-    _LOGGER.info("SmartRent diagnostic log -> %s", path)
-
-
 def _wrap_fetch_state(device_class):
     """Log device online/offline transitions and fetch latency."""
     original = device_class._async_fetch_state
@@ -100,17 +54,16 @@ def _wrap_fetch_state(device_class):
             result = await original(self)
         except Exception as exc:
             _LOGGER.warning(
-                "TRACE fetch FAILED dev=%s (%s) after %.0fms: %s: %s",
+                "TRACE fetch FAILED dev=%s (%s) after %.0fms: %s",
                 self._device_id,
                 self._name,
                 (time.monotonic() - started) * 1000,
                 type(exc).__name__,
-                exc,
             )
             raise
         elapsed = (time.monotonic() - started) * 1000
         if before != self._online:
-            _LOGGER.warning(
+            _LOGGER.debug(
                 "TRACE online CHANGED dev=%s (%s) %s -> %s",
                 self._device_id,
                 self._name,
@@ -169,7 +122,7 @@ def _wrap_ws_join_devices():
         else:
             gap = f"previous connection lasted {now - _last_ws_connect:.0f}s"
         _last_ws_connect = now
-        _LOGGER.warning(
+        _LOGGER.debug(
             "TRACE updater websocket CONNECTED (#%s this session, %s, %s devices, %s)",
             _ws_connects,
             gap,
