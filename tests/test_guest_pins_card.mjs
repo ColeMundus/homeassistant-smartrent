@@ -8,8 +8,15 @@ class Element {
   attachShadow() {
     const elements = new Map();
     let html = "";
-    const weekdays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
-      .map((value) => ({ value, checked: false, addEventListener() {} }));
+    const weekdays = [
+      "Sunday",
+      "Monday",
+      "Tuesday",
+      "Wednesday",
+      "Thursday",
+      "Friday",
+      "Saturday",
+    ].map((value) => ({ value, checked: false, addEventListener() {} }));
     const root = {
       get innerHTML() {
         return html;
@@ -17,16 +24,19 @@ class Element {
       set innerHTML(value) {
         html = value;
         elements.clear();
-        weekdays.forEach((input) => { input.checked = false; });
+        weekdays.forEach((input) => {
+          input.checked = false;
+        });
       },
       querySelector(selector) {
         if (!elements.has(selector)) {
           elements.set(selector, {
-            value: {
-              "#activation": "temporary",
-              "#recurring-start": "12:00",
-              "#recurring-end": "13:00",
-            }[selector] || "",
+            value:
+              {
+                "#activation": "temporary",
+                "#recurring-start": "12:00",
+                "#recurring-end": "13:00",
+              }[selector] || "",
             hidden: false,
             dataset: {},
             addEventListener() {},
@@ -36,7 +46,8 @@ class Element {
       },
       querySelectorAll(selector) {
         if (selector === "input[name=weekday]") return weekdays;
-        if (selector === "input[name=weekday]:checked") return weekdays.filter((input) => input.checked);
+        if (selector === "input[name=weekday]:checked")
+          return weekdays.filter((input) => input.checked);
         return [];
       },
     };
@@ -72,7 +83,11 @@ const source = fs.readFileSync(process.argv[2], "utf8");
 vm.runInContext(source, context, { filename: process.argv[2] });
 const Card = registry.get("smartrent-guest-pins-card");
 if (!Card) throw new Error("card was not registered");
-if (context.window.customCards.filter((card) => card.type === "smartrent-guest-pins-card").length !== 1) {
+if (
+  context.window.customCards.filter(
+    (card) => card.type === "smartrent-guest-pins-card",
+  ).length !== 1
+) {
   throw new Error("card metadata was duplicated");
 }
 
@@ -113,16 +128,24 @@ card._hass = {
   },
 };
 await card._refresh();
-if (!card.shadowRoot.innerHTML.includes("Create guest PIN")) throw new Error("create form missing");
-if (!card.shadowRoot.innerHTML.includes("No guest PINs")) throw new Error("empty state missing");
-if (card.shadowRoot.innerHTML.includes('value="permanent"')) throw new Error("disabled permanent option shown");
-if (calls.length !== 1 || calls[0].return_response !== true) throw new Error("response service call invalid");
-if (calls[0].target?.entity_id !== "lock.front_door") throw new Error("wrong lock target");
+if (!card.shadowRoot.innerHTML.includes("Create guest PIN"))
+  throw new Error("create form missing");
+if (!card.shadowRoot.innerHTML.includes("No guest PINs"))
+  throw new Error("empty state missing");
+if (card.shadowRoot.innerHTML.includes('value="permanent"'))
+  throw new Error("disabled permanent option shown");
+if (calls.length !== 1 || calls[0].return_response !== true)
+  throw new Error("response service call invalid");
+if (calls[0].target?.entity_id !== "lock.front_door")
+  throw new Error("wrong lock target");
 
 const firstName = card.shadowRoot.querySelector("#first-name");
 firstName.value = "Ada";
 card.hass = { ...card._hass };
-if (card.shadowRoot.querySelector("#first-name") !== firstName || firstName.value !== "Ada") {
+if (
+  card.shadowRoot.querySelector("#first-name") !== firstName ||
+  firstName.value !== "Ada"
+) {
   throw new Error("routine hass update rebuilt the form");
 }
 
@@ -137,11 +160,48 @@ card.shadowRoot.querySelector("#start-at").value = "2026-08-16T12:00";
 card.shadowRoot.querySelector("#end-at").value = "2026-08-16T13:00";
 await card._create();
 const createCall = calls.find((call) => call.service === "create_guest_code");
-if (!createCall || createCall.service_data.first_name !== "Ada" || createCall.service_data.last_name !== "Lovelace") {
+if (
+  !createCall ||
+  createCall.service_data.first_name !== "Ada" ||
+  createCall.service_data.last_name !== "Lovelace"
+) {
   throw new Error("create action discarded the form draft");
 }
-if (createCall.service_data.email !== "ada@example.test" || createCall.service_data.activation_type !== "temporary") {
+if (
+  createCall.service_data.email !== "ada@example.test" ||
+  createCall.service_data.activation_type !== "temporary"
+) {
   throw new Error("create action sent incorrect form data");
 }
 
-console.log(JSON.stringify({ registered: true, rendered: true, serviceCall: true, formStable: true, createDraftPreserved: true, htmlBytes: card.shadowRoot.innerHTML.length }));
+console.log(
+  JSON.stringify({
+    registered: true,
+    rendered: true,
+    serviceCall: true,
+    formStable: true,
+    createDraftPreserved: true,
+    htmlBytes: card.shadowRoot.innerHTML.length,
+  }),
+);
+
+if (card.shadowRoot.innerHTML.includes("123456"))
+  throw new Error("new PIN visible by default");
+card._codes = [{ code_id: 8, first_name: "<img>", pin: "004321" }];
+card._render();
+if (
+  card.shadowRoot.innerHTML.includes("004321") ||
+  card.shadowRoot.innerHTML.includes("<img>")
+) {
+  throw new Error("guest PIN exposed or guest name not escaped");
+}
+card._togglePin("0");
+if (!card.shadowRoot.innerHTML.includes("004321"))
+  throw new Error("reveal failed");
+card._togglePin("0");
+if (card.shadowRoot.innerHTML.includes("004321"))
+  throw new Error("hide failed");
+card.disconnectedCallback();
+if (card._created || card._codes.length || card.shadowRoot.innerHTML) {
+  throw new Error("PINs retained on disconnect");
+}
