@@ -123,24 +123,24 @@ class SmartrentThermostat(ClimateEntity):
         return supports_features
 
     @property
-    def temperature_unit(self):
+    def native_temperature_unit(self):
         """Return the unit of measurement."""
         return UnitOfTemperature.FAHRENHEIT
 
     @property
-    def current_temperature(self):
+    def native_current_temperature(self):
         return self.device.get_current_temp()
 
     @property
-    def target_temperature_high(self):
+    def native_target_temperature_high(self):
         return self.device.get_cooling_setpoint()
 
     @property
-    def target_temperature_low(self):
+    def native_target_temperature_low(self):
         return self.device.get_heating_setpoint()
 
     @property
-    def target_temperature(self):
+    def native_target_temperature(self):
         """Return the temperature we try to reach."""
         if self.device.get_mode() == "cool":
             return self.device.get_cooling_setpoint()
@@ -148,6 +148,14 @@ class SmartrentThermostat(ClimateEntity):
             return self.device.get_heating_setpoint()
         else:
             return self.device.get_current_temp()
+
+    # Older HA releases read the original property names.
+    if not hasattr(ClimateEntity, "native_temperature_unit"):
+        temperature_unit = native_temperature_unit
+        current_temperature = native_current_temperature
+        target_temperature_high = native_target_temperature_high
+        target_temperature_low = native_target_temperature_low
+        target_temperature = native_target_temperature
 
     @property
     def target_temperature_step(self):
