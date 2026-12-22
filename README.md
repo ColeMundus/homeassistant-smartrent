@@ -1,3 +1,5 @@
+<img align="right" src="custom_components/smartrent/brand/icon.png" alt="SmartRent" width="72" height="72">
+
 # SmartRent for Home Assistant
 
 [![Validate](https://github.com/ColeMundus/homeassistant-smartrent/actions/workflows/validate.yml/badge.svg?branch=main)](https://github.com/ColeMundus/homeassistant-smartrent/actions/workflows/validate.yml)
@@ -82,4 +84,4 @@ Run `pre-commit run --all-files` with Python 3.11 for the pinned formatting and 
 
 This independent community integration builds on [Zachery Thomas’s original project](https://github.com/ZacheryThomas/homeassistant-smartrent), [Vincent’s reliability work](https://github.com/vincent861223/homeassistant-smartrent) and [smartrent-py](https://github.com/ZacheryThomas/smartrent-py).
 
-Released under the [MIT license](LICENSE.md).
+Integration code is available under the [MIT license](LICENSE.md). The SmartRent icon and logo come from [Home Assistant Brands](https://github.com/home-assistant/brands/tree/e154ec99916596f7c4507ced5f47d5ca6199e43f/custom_integrations/smartrent) and belong to their respective owners.
