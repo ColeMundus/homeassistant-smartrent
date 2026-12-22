@@ -1,64 +1,49 @@
-# SmartRent Home Assistant Component
+# SmartRent for Home Assistant
 
-[![GitHub Release][releases-shield]][releases]
-[![HACS Shield][hacs-shield]](https://github.com/hacs/integration)
-[![GitHub][license-shield]](LICENSE.txt)
-[![Code style: black][black-shield]](https://github.com/psf/black)
-[![Downloads][downloads-shield]][releases]
+Control SmartRent thermostats, locks, lights and switches in Home Assistant. Monitor leak and motion sensors, battery levels and device availability.
 
-> [!WARNING]
-> I moved out of my apartment and don't have a way to access SmartRent anymore. I will add bug fix PRs as ppl contribute them
+This community fork builds on [Zachery Thomas’s integration](https://github.com/ZacheryThomas/homeassistant-smartrent) and [Vincent’s reliability fixes](https://github.com/vincent861223/homeassistant-smartrent). The [fork notes](FORK.md) explain the design, changes and contributors.
 
-This is a basic Homeassistant component to support SmartRent Locks, Thermostats, Leak Sensors, Motion Sensors, and Light Switches. This component uses the `smartrent-py` library that can be found [here](https://github.com/ZacheryThomas/smartrent-py)!
+> [!IMPORTANT]
+> This branch is a review build. It has been tested offline against Home Assistant 2026.11.1 and `smartrent-py` 0.5.2. Live SmartRent behavior still needs verification.
 
-Feel free to ⭐️ this repo to get notified about the latest features!
+## Try a review build
 
-![example screenshot](dashboard_screenshot.png)
+1. Back up Home Assistant, including its entity registry. All forks share the `smartrent` domain, so install only one at a time.
+2. Copy the branch’s `custom_components/smartrent` directory into `config/custom_components/`. Replace the old directory completely if upgrading.
+3. Restart Home Assistant. For a new installation, open **Settings → Devices & services → Add integration → SmartRent**.
+4. Sign in with your resident account. Supply a fresh two-factor code if requested. Home Assistant stores account credentials and the rotating refresh token in the config entry. Protect your backups.
 
-## Installation
+The default HACS listing installs the original integration. A HACS release of this fork needs a published `smartrent.zip`. Do not install an upstream update over a review build.
 
-You can either install this integration as an HACS custom component or install it mannually
-### Installing with HACS
-* Go to the `HACS` tab and select `Integrations`
-* Click on `Explore & Download Repositories`
-* Search for `SmartRent` and then download the repo by clicking `Download this repository with HACS`
-* *You will then have to restart your Home Assistant instance*
-* After that, you can add the Integration as usual by going to `Configuraton > Devices & Services > Add Integration`
+## Using the thermostat
 
+Use one target for Heat or Cool and both limits for Heat/Cool. To switch from Off to Cool in one action, include the mode.
 
-### Installing manually
-
-#### Moving custom component to right directory
-```
-# How your HA config directory should look
-
-config
-└── ...
-└── configuration.yaml
-└── secrets.yaml
-└── custom_components
-    └── smartrent
-        └── climate.py
-        └── lock.py
-        └── manifest.json
-        └── ...
+```yaml
+action: climate.set_temperature
+target:
+  entity_id: climate.hall
+data:
+  hvac_mode: cool
+  temperature: 75
 ```
 
-You have to move all content in the `custom_components/smartrent` directory to the same location in Home Assistant. If a `custom_components` directory does not already exist in your Home Assistant instance, you will have to make one. You can learn more [here](https://developers.home-assistant.io/docs/creating_integration_file_structure#where-home-assistant-looks-for-integrations).
+The example assumes Home Assistant displays Fahrenheit. The thermostat reports whole degrees Fahrenheit. Home Assistant converts display units. The entity waits for reported state, so a successful service call can precede a visible change.
 
-After all of those are in place, you can restart your Home Assistant instance and the component should load.
+## Troubleshooting
 
-#### Start the integration
-You should be able to now load the integration. This can be done by going to `Configuraton > Devices & Services > Add Integration`
+- If an account needs a new code, use the reauthentication prompt. Reload the integration after a network outage if devices stay unavailable.
+- If a lock command times out, check the door before sending another command. A missing report leaves the outcome uncertain.
+- Review `smartrent_diagnostic.log` locally. Redact personal data, device identifiers and access details before sharing any excerpts.
 
-You should be able to search for SmartRent and then enter your email and password in the popup.
+## Development
 
-[license-shield]: https://img.shields.io/github/license/zacherythomas/homeassistant-smartrent.svg?style=for-the-badge
-[hacs-shield]: https://img.shields.io/badge/HACS-Default-orange.svg?style=for-the-badge
-[black-shield]: https://img.shields.io/badge/code%20style-black-000000.svg?style=for-the-badge
+Run the offline suite with Python 3.14 in a virtual environment.
 
-[releases-shield]: https://img.shields.io/github/release/zacherythomas/homeassistant-smartrent.svg?style=for-the-badge
-[releases]: https://github.com/zacherythomas/homeassistant-smartrent/releases
-[commits-shield]: https://img.shields.io/github/commit-activity/y/zacherythomas/homeassistant-smartrent.svg?style=for-the-badge
-[commits]: https://github.com/zacherythomas/homeassistant-smartrent/commits/master
-[downloads-shield]: https://img.shields.io/github/downloads/zacherythomas/homeassistant-smartrent/total?color=green&style=for-the-badge
+```sh
+python -m pip install -r requirements_test.txt
+python -m pytest -q
+```
+
+Run `pre-commit run --all-files` with Python 3.11 for the repository’s pinned formatting and type checks. Tests use simulated API responses and require no SmartRent account.
