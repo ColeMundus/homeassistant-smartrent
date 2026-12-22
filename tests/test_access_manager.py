@@ -2,33 +2,23 @@
 
 from __future__ import annotations
 
-import importlib.util
-from pathlib import Path
-import sys
 from typing import Any
 
 import pytest
 
-MODULE_PATH = (
-    Path(__file__).parents[1] / "custom_components" / "smartrent" / "access_manager.py"
+from custom_components.smartrent.access_manager import (
+    AccessAcceptedNotVerifiedError,
+    AccessOperationError,
+    AccessValidationError,
+    SmartRentAccessManager,
+    canonicalize_weekdays,
+    find_guest_code,
+    guest_codes_for_lock,
+    normalize_access_config,
+    resolve_hub_for_lock,
+    validate_create_capacity,
+    validate_create_values,
 )
-SPEC = importlib.util.spec_from_file_location("smartrent_access_manager", MODULE_PATH)
-assert SPEC and SPEC.loader
-access_manager = importlib.util.module_from_spec(SPEC)
-sys.modules[SPEC.name] = access_manager
-SPEC.loader.exec_module(access_manager)
-
-AccessAcceptedNotVerifiedError = access_manager.AccessAcceptedNotVerifiedError
-AccessOperationError = access_manager.AccessOperationError
-AccessValidationError = access_manager.AccessValidationError
-SmartRentAccessManager = access_manager.SmartRentAccessManager
-canonicalize_weekdays = access_manager.canonicalize_weekdays
-find_guest_code = access_manager.find_guest_code
-guest_codes_for_lock = access_manager.guest_codes_for_lock
-normalize_access_config = access_manager.normalize_access_config
-resolve_hub_for_lock = access_manager.resolve_hub_for_lock
-validate_create_capacity = access_manager.validate_create_capacity
-validate_create_values = access_manager.validate_create_values
 
 LOCK_ID = 56
 HUB_ID = 12

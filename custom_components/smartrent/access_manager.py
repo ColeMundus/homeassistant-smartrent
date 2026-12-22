@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import datetime, time, timedelta
-import re
 from typing import Any
 
 ACTIVATION_TYPES = ("permanent", "temporary", "recurring")
@@ -44,9 +44,7 @@ class AccessAcceptedNotVerifiedError(AccessOperationError):
 class SmartRentAccessAPIAdapter:
     """Isolate the Home Assistant to smartrent-py argument mapping.
 
-    The pending smartrent-py implementation uses the explicit
-    ``temporary_*`` and ``recurring_*`` names below. If that public API changes,
-    only this adapter should need to change.
+    Map action fields to the temporary and recurring fields used by GuestAPI.
     """
 
     def __init__(self, api: Any) -> None:
@@ -420,7 +418,7 @@ def _create_response_tokens(response: Mapping[str, Any]) -> tuple[set[int], set[
                 ids.add(value)
         for key in ("code", "pin", "pin_code"):
             value = item.get(key)
-            if value is not None and not isinstance(value, (Mapping, Sequence)):
+            if isinstance(value, (str, int)) and not isinstance(value, bool):
                 pins.add(str(value))
         for key in (
             "data",
@@ -889,7 +887,11 @@ class SmartRentAccessManager:
                     self._api.async_get_unit_access(unit_id),
                     timeout=max(remaining, 0.001),
                 )
-                if isinstance(access, Mapping) and (result := predicate(access)):
+                if (
+                    isinstance(access, Mapping)
+                    and isinstance(_value(access, "guests", "guest_access_codes"), list)
+                    and (result := predicate(access))
+                ):
                     return result
             except (AccessManagerError, TimeoutError):
                 pass
@@ -915,7 +917,7 @@ class SmartRentAccessManager:
             response = await self._api.async_create_guest(target["unit_id"], values)
         except Exception:
             raise AccessOperationError(
-                "SmartRent did not accept the guest code creation"
+                "Could not confirm guest creation. Refresh before retrying"
             ) from None
         response_ids, response_pins = _create_response_tokens(_mapping(response))
         before_ids = {
@@ -1005,7 +1007,7 @@ class SmartRentAccessManager:
             )
         except Exception:
             raise AccessOperationError(
-                "SmartRent did not accept the guest code update"
+                "Could not confirm guest update. Refresh before retrying"
             ) from None
 
         def updated(access_data: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -1035,7 +1037,7 @@ class SmartRentAccessManager:
             )
         except Exception:
             raise AccessOperationError(
-                "SmartRent did not accept the guest code deletion"
+                "Could not confirm guest deletion. Refresh before retrying"
             ) from None
 
         def deleted(access_data: Mapping[str, Any]) -> dict[str, Any] | None:

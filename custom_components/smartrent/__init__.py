@@ -12,10 +12,17 @@ from smartrent.utils import InvalidAuthError
 
 from .auth import persist_tokens
 from .const import CONF_PASSWORD, CONF_USERNAME, DOMAIN, PLATFORMS, STARTUP_MESSAGE
+from .guest_services import register_guest_services
 from .patches import apply_patches
 from .tracing import instrument, setup_file_log
 
 _LOGGER: logging.Logger = logging.getLogger(__package__)
+
+
+async def async_setup(hass: HomeAssistant, config: dict) -> bool:
+    """Register guest services once, independently of account reloads."""
+    register_guest_services(hass)
+    return True
 
 
 async def _async_migrate_unique_ids(hass: HomeAssistant, entry: ConfigEntry) -> None:
