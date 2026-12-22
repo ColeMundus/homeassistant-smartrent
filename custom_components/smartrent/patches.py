@@ -237,27 +237,19 @@ async def async_log_hub_status(client: Client, context: str) -> None:
         hubs = await resp.json()
     except Exception as exc:  # noqa: BLE001 - this is diagnostic, must never raise
         _LOGGER.warning(
-            "TRACE hub status (%s) check failed: %s: %s",
+            "TRACE hub status (%s) check failed: %s",
             context,
             type(exc).__name__,
-            exc,
         )
         return
 
     if not isinstance(hubs, list):
-        _LOGGER.warning("TRACE hub status (%s) unexpected response: %s", context, hubs)
+        _LOGGER.warning("TRACE hub status (%s) unexpected response", context)
         return
 
     for hub in hubs:
-        _LOGGER.warning(
-            "TRACE hub status (%s): id=%s online=%s connection=%s (%s) firmware=%s",
-            context,
-            hub.get("id"),
-            hub.get("online"),
-            hub.get("connection"),
-            hub.get("connection_info"),
-            hub.get("firmware"),
-        )
+        if isinstance(hub, dict):
+            _LOGGER.debug("Hub status (%s) online=%s", context, hub.get("online"))
 
 
 async def _async_set_locked(self: DoorLock, value: bool) -> None:
@@ -282,27 +274,26 @@ async def async_log_cloud_state(device, context: str) -> None:
         data = await device._client.async_get_device_data(device._device_id)
     except Exception as exc:  # noqa: BLE001 - this is diagnostic, must never raise
         _LOGGER.warning(
-            "TRACE cloud state (%s) check failed: %s: %s",
+            "TRACE cloud state (%s) check failed: %s",
             context,
             type(exc).__name__,
-            exc,
         )
         return
 
-    _LOGGER.warning(
-        "TRACE cloud state (%s): online=%s battery=%s attributes=%s",
+    _LOGGER.debug(
+        "Cloud state (%s) online=%s battery=%s",
         context,
         data.get("online"),
         data.get("battery_level"),
-        data.get("attributes"),
     )
 
 
 async def async_log_no_echo(device, context: str) -> None:
     """Record everything that tells apart why a command got no echo."""
     _LOGGER.warning("TRACE updater socket (%s): %s", context, ws_status())
-    await async_log_hub_status(device._client, context)
-    await async_log_cloud_state(device, context)
+    if _LOGGER.isEnabledFor(logging.DEBUG):
+        await async_log_hub_status(device._client, context)
+        await async_log_cloud_state(device, context)
 
 
 async def async_watch_late_echo(
@@ -330,7 +321,8 @@ async def async_watch_late_echo(
             what,
             loop.time() - sent_at,
         )
-    await async_log_cloud_state(device, f"after {what}")
+    if _LOGGER.isEnabledFor(logging.DEBUG):
+        await async_log_cloud_state(device, f"after {what}")
 
 
 _THERMOSTAT_MODES = ["aux_heat", "heat", "cool", "auto", "off"]

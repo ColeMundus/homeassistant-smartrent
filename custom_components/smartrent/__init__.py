@@ -15,7 +15,7 @@ from .auth import persist_tokens
 from .const import CONF_PASSWORD, CONF_USERNAME, DOMAIN, PLATFORMS, STARTUP_MESSAGE
 from .guest_services import register_guest_services
 from .patches import apply_patches
-from .tracing import instrument, setup_file_log
+from .tracing import instrument
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
@@ -52,7 +52,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
     apply_patches()
 
     # Read-only tracing, so an intermittent failure leaves evidence behind.
-    await hass.async_add_executor_job(setup_file_log, hass.config.config_dir)
     instrument()
 
     if hass.data.get(DOMAIN) is None:

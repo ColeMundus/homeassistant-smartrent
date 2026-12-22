@@ -125,6 +125,21 @@ class TestUpdates(IsolatedAsyncioTestCase):
         self.assertIsNone(client._ws)
         self.assertEqual(late.get_mode(), "cool")
 
+    async def test_diagnostics_are_opt_in_and_omit_raw_attributes(self):
+        from custom_components.smartrent import patches
+
+        self.client.async_get_device_data.return_value = {
+            "online": True,
+            "attributes": [{"name": "private", "state": "sensitive"}],
+        }
+        with self.assertLogs(patches._LOGGER, level="WARNING"):
+            await patches.async_log_no_echo(self.device, "test")
+        self.client.async_get_device_data.assert_not_called()
+        with self.assertLogs(patches._LOGGER, level="DEBUG") as logs:
+            await patches.async_log_cloud_state(self.device, "test")
+        self.assertNotIn("sensitive", str(logs.output))
+        self.assertIn("online=True", str(logs.output))
+
     async def test_bounded_socket(self):
         from custom_components.smartrent.updates import connect
 
