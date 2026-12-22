@@ -52,13 +52,13 @@ create_guest_code:
         select:
           multiple: true
           options:
-            - Sunday
-            - Monday
-            - Tuesday
-            - Wednesday
-            - Thursday
-            - Friday
-            - Saturday
+            - sunday
+            - monday
+            - tuesday
+            - wednesday
+            - thursday
+            - friday
+            - saturday
           translation_key: weekday
 
 update_guest_code:
@@ -112,13 +112,13 @@ update_guest_code:
         select:
           multiple: true
           options:
-            - Sunday
-            - Monday
-            - Tuesday
-            - Wednesday
-            - Thursday
-            - Friday
-            - Saturday
+            - sunday
+            - monday
+            - tuesday
+            - wednesday
+            - thursday
+            - friday
+            - saturday
           translation_key: weekday
 
 delete_guest_code:
