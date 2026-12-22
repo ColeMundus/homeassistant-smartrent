@@ -22,7 +22,6 @@ _WEEKDAYS_BY_LOWER = {day.lower(): day for day in WEEKDAYS}
 _RECURRING_TIME_RE = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$")
 _EMAIL_RE = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
 _PHONE_RE = re.compile(r"^\+?[0-9() .-]{7,32}$")
-_MISSING = object()
 
 
 class AccessManagerError(Exception):
@@ -137,14 +136,14 @@ def _positive_id(value: Any, field: str) -> int:
     return result
 
 
+def _nonnegative_int(value: Any) -> int | None:
+    if isinstance(value, str) and value.isdecimal():
+        value = int(value)
+    return value if type(value) is int and value >= 0 else None
+
+
 def _optional_positive_int(value: Any) -> int | None:
-    if value is None or isinstance(value, bool):
-        return None
-    try:
-        result = int(value)
-    except (TypeError, ValueError):
-        return None
-    return result if result >= 0 else None
+    return _nonnegative_int(value) or None
 
 
 def _nested_id(data: Mapping[str, Any], key: str) -> int | None:
@@ -216,6 +215,8 @@ def resolve_hub_for_lock(
         raise AccessValidationError(
             "The selected lock could not be matched to exactly one SmartRent hub"
         )
+    if parsed[0]["device_ids"]:
+        raise AccessValidationError("The selected lock is missing from the hub")
     return {"hub_id": parsed[0]["hub_id"], "unit_id": parsed[0]["unit_id"]}
 
 
@@ -295,7 +296,7 @@ def _config_source(access: Mapping[str, Any]) -> Mapping[str, Any]:
 
 
 def _config_int(config: Mapping[str, Any], *keys: str) -> int | None:
-    return _optional_positive_int(_value(config, *keys))
+    return _nonnegative_int(_value(config, *keys))
 
 
 def normalize_access_config(access: Mapping[str, Any]) -> dict[str, Any]:
@@ -405,17 +406,23 @@ def _guest_pin_codes(guest: Mapping[str, Any]) -> Sequence[Any]:
     return _sequence(_mapping(guest.get("access")).get("pin_codes"))
 
 
-def _create_response_tokens(response: Mapping[str, Any]) -> tuple[set[int], set[str]]:
+def _create_response_tokens(
+    response: Mapping[str, Any],
+) -> tuple[set[int], set[int], set[str]]:
     """Extract create correlation IDs/PINs from known response envelopes."""
     ids: set[int] = set()
+    guests: set[int] = set()
     pins: set[str] = set()
-    pending: list[Mapping[str, Any]] = [response]
+    pending: list[tuple[str, Mapping[str, Any]]] = [("data", response)]
     while pending:
-        item = pending.pop()
+        kind, item = pending.pop()
         for key in ("id", "code_id", "access_code_id", "guest_id"):
             value = _optional_positive_int(item.get(key))
             if value:
-                ids.add(value)
+                if key == "guest_id" or (key == "id" and kind == "guest"):
+                    guests.add(value)
+                else:
+                    ids.add(value)
         for key in ("code", "pin", "pin_code"):
             value = item.get(key)
             if isinstance(value, (str, int)) and not isinstance(value, bool):
@@ -430,12 +437,14 @@ def _create_response_tokens(response: Mapping[str, Any]) -> tuple[set[int], set[
         ):
             nested = item.get(key)
             if isinstance(nested, Mapping):
-                pending.append(nested)
+                pending.append((key, nested))
             else:
                 pending.extend(
-                    value for value in _sequence(nested) if isinstance(value, Mapping)
+                    (key, value)
+                    for value in _sequence(nested)
+                    if isinstance(value, Mapping)
                 )
-    return ids, pins
+    return ids, guests, pins
 
 
 def _guest_value(guest: Mapping[str, Any], *keys: str) -> Any:
@@ -536,12 +545,9 @@ def _normalize_code(
 def guest_codes_for_lock(
     access: Mapping[str, Any], lock_device_id: int
 ) -> list[dict[str, Any]]:
-    """Extract guest pin_codes for the selected lock or unit primary device."""
+    """Return only guest PINs belonging to the selected lock."""
     lock_id = _positive_id(lock_device_id, "lock device ID")
     primary_id = _primary_device_id(access)
-    allowed_device_ids = {lock_id}
-    if primary_id:
-        allowed_device_ids.add(primary_id)
 
     result: list[dict[str, Any]] = []
     for raw_guest in _guest_list(access):
@@ -551,9 +557,7 @@ def guest_codes_for_lock(
         for raw_pin in _guest_pin_codes(guest):
             pin = _mapping(raw_pin)
             code = _normalize_code(guest, pin, primary_id)
-            if code and set(code.get("device_ids", ())).intersection(
-                allowed_device_ids
-            ):
+            if code and lock_id in code["device_ids"]:
                 result.append(code)
     return result
 
@@ -585,7 +589,7 @@ def find_guest_code(
                 guest_ids_elsewhere.add(code["code_id"])
     if guest_ids_elsewhere:
         raise AccessValidationError(
-            "The guest code does not belong to the selected lock or primary device"
+            "The guest code does not belong to the selected lock"
         )
     raise AccessValidationError("No guest code with that ID exists")
 
@@ -765,12 +769,16 @@ def _guest_counts(access: Mapping[str, Any]) -> tuple[int, dict[str, int]]:
 
 
 def validate_create_capacity(
-    access: Mapping[str, Any], activation_type: str, config: Mapping[str, Any]
+    access: Mapping[str, Any],
+    activation_type: str,
+    config: Mapping[str, Any],
+    *,
+    changing_type: bool = False,
 ) -> None:
     """Enforce the unit's live guest-code count limits."""
     total, counts = _guest_counts(access)
     total_limit = config.get("max_guest_codes")
-    if total_limit is not None and total >= total_limit:
+    if not changing_type and total_limit is not None and total >= total_limit:
         raise AccessValidationError("The SmartRent guest code limit has been reached")
     activation_limit = config.get(f"max_{activation_type}_codes")
     if activation_type == "permanent" and activation_limit == 0:
@@ -919,7 +927,9 @@ class SmartRentAccessManager:
             raise AccessOperationError(
                 "Could not confirm guest creation. Refresh before retrying"
             ) from None
-        response_ids, response_pins = _create_response_tokens(_mapping(response))
+        response_ids, guest_ids, response_pins = _create_response_tokens(
+            _mapping(response)
+        )
         before_ids = {
             code["code_id"]
             for code in guest_codes_for_lock(access, self._lock_device_id)
@@ -931,24 +941,21 @@ class SmartRentAccessManager:
                 for code in guest_codes_for_lock(access_data, self._lock_device_id)
                 if code["code_id"] not in before_ids
             ]
-            if response_ids:
-                candidates = [
-                    code
-                    for code in candidates
-                    if response_ids.intersection(
-                        value
-                        for value in (code.get("code_id"), code.get("guest_id"))
-                        if isinstance(value, int)
-                    )
-                ]
-            if response_pins:
-                candidates = [
-                    code for code in candidates if code.get("pin") in response_pins
-                ]
-            if not response_ids and not response_pins:
-                candidates = [
-                    code for code in candidates if _matches_values(code, values)
-                ]
+            candidates = [
+                code
+                for code in candidates
+                if (not response_ids or code["code_id"] in response_ids)
+                and (not guest_ids or code.get("guest_id") in guest_ids)
+                and (not response_pins or code.get("pin") in response_pins)
+                and code.get("pin")
+                and code["pin"].isascii()
+                and code["pin"].isdigit()
+                and (
+                    not config["allowed_pin_lengths"]
+                    or len(code["pin"]) in config["allowed_pin_lengths"]
+                )
+                and _matches_values(code, values)
+            ]
             return candidates[0] if len(candidates) == 1 else None
 
         code = await self._async_verify(target["unit_id"], created, "creation")
@@ -987,17 +994,27 @@ class SmartRentAccessManager:
             "recurring_end_time": current.get("recurring_end_time"),
             "recurring_days": current.get("recurring_days"),
         }
-        for key, value in service_data.items():
-            if value is not _MISSING:
-                values[key] = value
-        values["activation_type"] = _activation_type(values["activation_type"])
-        values["first_name"] = _required_name(values["first_name"], "first_name")
-        values["last_name"] = _required_name(values["last_name"], "last_name")
-        values["phone"] = _optional_contact(values.get("phone"), "phone")
-        values["email"] = _optional_contact(values.get("email"), "email")
-        if values["phone"] is None and values["email"] is None:
-            raise AccessValidationError("phone or email is required")
-        _validate_schedule(values, normalize_access_config(access))
+        config = normalize_access_config(access)
+        if (
+            service_data.get("activation_type", current["activation_type"])
+            != current["activation_type"]
+        ):
+            # Only discard the old schedule when changing type. Explicitly
+            # supplied incompatible fields must still fail validation.
+            for key in (
+                "start_at",
+                "end_at",
+                "recurring_start_time",
+                "recurring_end_time",
+                "recurring_days",
+            ):
+                values.pop(key, None)
+        values.update(service_data)
+        values = validate_create_values(values, config)
+        if values["activation_type"] != current["activation_type"]:
+            validate_create_capacity(
+                access, values["activation_type"], config, changing_type=True
+            )
 
         device_id = _positive_id(current.get("device_id"), "guest code device ID")
         requested_id = _positive_id(code_id, "code_id")
@@ -1041,13 +1058,21 @@ class SmartRentAccessManager:
             ) from None
 
         def deleted(access_data: Mapping[str, Any]) -> dict[str, Any] | None:
-            matching = [
-                code
-                for code in guest_codes_for_lock(access_data, self._lock_device_id)
-                if code["code_id"] == requested_id
-            ]
-            if matching:
-                return None
+            # Filtering by lock first would also hide incomplete records.
+            for guest in _guest_list(access_data):
+                if not isinstance(guest, Mapping):
+                    return None
+                pins = guest.get(
+                    "pin_codes", _mapping(guest.get("access")).get("pin_codes")
+                )
+                if not isinstance(pins, list):
+                    return None
+                for pin in pins:
+                    identifier = _optional_positive_int(
+                        _value(_mapping(pin), "id", "code_id", "access_code_id")
+                    )
+                    if identifier is None or identifier == requested_id:
+                        return None
             return {"deleted": True}
 
         await self._async_verify(target["unit_id"], deleted, "deletion")

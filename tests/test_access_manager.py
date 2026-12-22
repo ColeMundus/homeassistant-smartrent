@@ -100,7 +100,11 @@ class FakeAPI:
         ]
         self.accesses = list(accesses)
         self.last_access = accesses[-1]
-        self.create_response = create_response or {"id": 9, "code": "004321"}
+        self.create_response = (
+            create_response
+            if create_response is not None
+            else {"id": 9, "code": "004321"}
+        )
         self.get_calls: list[int] = []
         self.create_calls: list[dict[str, Any]] = []
         self.update_calls: list[dict[str, Any]] = []
@@ -687,10 +691,10 @@ def test_guest_code_on_unrelated_lock_is_rejected() -> None:
         find_guest_code(access, LOCK_ID, 9)
 
 
-def test_primary_device_guest_code_is_allowed_and_routed() -> None:
+def test_other_primary_device_is_excluded() -> None:
     access = unit_access(guest(code=pin_code(device_id=1000)), primary_device_id=1000)
-    code = find_guest_code(access, LOCK_ID, 9)
-    assert code["device_id"] == 1000
+    with pytest.raises(AccessValidationError, match="does not belong"):
+        find_guest_code(access, LOCK_ID, 9)
 
 
 @pytest.mark.asyncio
@@ -712,3 +716,71 @@ async def test_upstream_errors_are_sanitized() -> None:
     assert pin not in rendered
     assert contact not in rendered
     assert "payload" not in rendered.lower()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "change,policy",
+    [
+        ({"activation_type": "permanent"}, {"max_permanent_codes": 0}),
+        ({"activation_type": "permanent", "end_at": "bad"}, {}),
+        ({"first_name": "Grace"}, {"guest_phone_number_required": True}),
+    ],
+)
+async def test_update_enforces_policy_before_write(change, policy):
+    current = guest(
+        activation_type="temporary",
+        start_at="2026-08-16T08:00:00Z",
+        end_at="2026-08-16T10:00:00Z",
+    )
+    api = FakeAPI([unit_access(current, config=policy)])
+    with pytest.raises(AccessValidationError):
+        await manager(api).async_update_guest_code(9, **change)
+    assert not api.update_calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"activation_type": "permanent"},
+        {"code": pin_code(pin="")},
+        {"code": pin_code(pin="111111")},
+    ],
+)
+async def test_create_requires_matching_schedule_and_usable_pin(fields):
+    schedule = {
+        "activation_type": "temporary",
+        "start_at": "2026-08-16T08:00:00Z",
+        "end_at": "2026-08-16T10:00:00Z",
+    }
+    record = guest(**(schedule | fields))
+    api = FakeAPI([unit_access(), unit_access(record)])
+    with pytest.raises(AccessAcceptedNotVerifiedError):
+        await manager(api).async_create_guest_code(
+            first_name="Ada", last_name="Lovelace", email="ada@example.com", **schedule
+        )
+
+
+@pytest.mark.asyncio
+async def test_guest_id_cannot_match_an_unrelated_code_id():
+    api = FakeAPI(
+        [unit_access(), unit_access(guest())], create_response={"guest_id": 9}
+    )
+    with pytest.raises(AccessAcceptedNotVerifiedError):
+        await manager(api).async_create_guest_code(
+            activation_type="permanent",
+            first_name="Ada",
+            last_name="Lovelace",
+            email="ada@example.com",
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "after", [{}, {"guests": [{}]}, {"guests": [{"pin_codes": [{"id": 9}]}]}]
+)
+async def test_delete_requires_complete_readback(after):
+    api = FakeAPI([unit_access(guest()), after])
+    with pytest.raises(AccessAcceptedNotVerifiedError):
+        await manager(api).async_delete_guest_code(9)
