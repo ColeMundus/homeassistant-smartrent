@@ -1,28 +1,16 @@
-"""
-Custom integration to integrate integration_blueprint with Home Assistant.
-
-For more details about this integration, please refer to
-https://github.com/custom-components/integration_blueprint
-"""
+"""Set up the SmartRent integration."""
 import logging
 
-from aiohttp.client_exceptions import ClientConnectorError
+from aiohttp import ClientError
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
-from smartrent import async_login
 from smartrent.api import API
 from smartrent.utils import InvalidAuthError
 
-from .const import (
-    CONF_PASSWORD,
-    CONF_TOKEN,
-    CONF_USERNAME,
-    DOMAIN,
-    PLATFORMS,
-    STARTUP_MESSAGE,
-)
+from .auth import persist_tokens
+from .const import CONF_PASSWORD, CONF_USERNAME, DOMAIN, PLATFORMS, STARTUP_MESSAGE
 from .patches import apply_patches
 from .tracing import instrument, setup_file_log
 
@@ -43,26 +31,23 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
         hass.data.setdefault(DOMAIN, {})
         _LOGGER.info(STARTUP_MESSAGE)
 
-    username = entry.data.get(CONF_USERNAME)
-    password = entry.data.get(CONF_PASSWORD)
-    tfa_token = entry.data.get(CONF_TOKEN)
-
-    session = async_get_clientsession(hass)
+    api = API(
+        entry.data[CONF_USERNAME],
+        entry.data[CONF_PASSWORD],
+        async_get_clientsession(hass),
+    )
+    persist_tokens(hass, entry, api.client)
     try:
-        api = await async_login(username, password, session, tfa_token=tfa_token)
+        await api.async_fetch_devices()
     except InvalidAuthError as exception:
-        raise ConfigEntryAuthFailed("Credentials expired!") from exception
-    except ClientConnectorError as exception:
+        raise ConfigEntryAuthFailed("SmartRent login expired") from exception
+    except (ClientError, TimeoutError) as exception:
         raise ConfigEntryNotReady from exception
-    except EOFError as exception:
-        raise ConfigEntryAuthFailed("TFA not supplied. Please Reauth!") from exception
 
     hass.data[DOMAIN][entry.entry_id] = api
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
-    # Registered via async_on_unload so a reload does not stack a second copy.
-    entry.async_on_unload(entry.add_update_listener(async_reload_entry))
     return True
 
 
@@ -77,8 +62,3 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 device.stop_updater()
 
     return unloaded
-
-
-async def async_reload_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Reload config entry."""
-    await hass.config_entries.async_reload(entry.entry_id)

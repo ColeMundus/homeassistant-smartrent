@@ -10,7 +10,7 @@
           "token": "2fa Code (optional)"
         }
       },
-      "reauth": {
+      "reauth_confirm": {
         "title": "Configure SmartRent",
         "description": "Enter your SmartRent credentials",
         "data": {
@@ -22,7 +22,9 @@
     },
     "error": {
       "invalid_auth": "Auth Failed",
-      "tfa_not_provided": "TFA Needed but not provided"
+      "tfa_not_provided": "Enter a fresh two-factor authentication code.",
+      "cannot_connect": "Unable to connect to SmartRent. Try again later.",
+      "wrong_account": "Use the email address for the configured SmartRent account."
     },
     "abort": {
       "already_configured": "Already Configured Account",

@@ -33,6 +33,7 @@ from smartrent.utils import (
 )
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
+from .auth import async_refresh_token
 from .tracing import ws_status
 from .updates import (
     async_fetch_thermostat,
@@ -394,6 +395,7 @@ def apply_patches() -> None:
     if _PATCHED:
         return
 
+    Client._async_refresh_token = async_refresh_token
     Client._subscribe_device_to_updater = subscribe_device
     Client._async_update_state_via_ws = async_update_state_via_ws
     Thermostat._async_fetch_state = async_fetch_thermostat

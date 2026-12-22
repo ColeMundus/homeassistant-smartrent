@@ -4,13 +4,15 @@ import logging
 from typing import Any, Mapping, Optional
 
 import voluptuous as vol
+from aiohttp import ClientError
 from homeassistant import config_entries
 from homeassistant.const import CONF_PASSWORD, CONF_TOKEN, CONF_USERNAME
 from homeassistant.helpers import aiohttp_client
-from smartrent import async_login
+from smartrent import Client
 from smartrent.utils import InvalidAuthError
 
-from .const import DOMAIN
+from .auth import TwoFactorRequired, async_refresh_token
+from .const import CONF_REFRESH_TOKEN, DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -32,44 +34,51 @@ class SmartRentFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):  # type: i
             step_id=step_id, data_schema=SMARTRENT_SCHEMA, errors=errors or {}
         )
 
-    async def _check_creds_input(
+    async def _async_login(
         self, user_input: Mapping[str, Any]
-    ) -> Optional[dict[str, str]]:
-        """Check to see if provided creds are accepted by SmartRent"""
+    ) -> tuple[dict[str, str], Optional[dict[str, Any]]]:
+        """Log in; return (errors, entry data to store)."""
         session = aiohttp_client.async_get_clientsession(self.hass)
         try:
-            username = user_input[CONF_USERNAME]
-            password = user_input[CONF_PASSWORD]
-            tfa_token = user_input.get(CONF_TOKEN)
-            await async_login(username, password, session, tfa_token=tfa_token)
-        except InvalidAuthError as exc:
-            _LOGGER.error(f"Invalid auth: {exc}")
-            return {"base": "invalid_auth"}
-        except EOFError as exc:
-            _LOGGER.error(f"EOFError: {exc}")
-            return {"base": "tfa_not_provided"}
+            client = Client(
+                user_input[CONF_USERNAME],
+                user_input[CONF_PASSWORD],
+                session,
+                tfa_token=user_input.get(CONF_TOKEN),
+            )
+            await async_refresh_token(client)
+        except TwoFactorRequired:
+            return {"base": "tfa_not_provided"}, None
+        except InvalidAuthError:
+            return {"base": "invalid_auth"}, None
+        except (ClientError, TimeoutError):
+            return {"base": "cannot_connect"}, None
 
-        return {}
+        # The 2FA code is spent; the refresh token is what logs in from now on.
+        data = {k: v for k, v in user_input.items() if k != CONF_TOKEN}
+        data[CONF_REFRESH_TOKEN] = client._refresh_token
+        return {}, data
 
     async def async_step_import(self, import_config):
         """Import a config entry from configuration.yaml."""
         return await self.async_step_user(import_config)
 
-    async def async_step_reauth(self, user_input=None):
-        """Handle the initial step."""
+    async def async_step_reauth(self, entry_data: Mapping[str, Any]):
+        """Start reauth when SmartRent rejects the stored login."""
+        return await self.async_step_reauth_confirm()
+
+    async def async_step_reauth_confirm(self, user_input=None):
+        """Ask for credentials and a fresh 2FA code."""
         if not user_input:
-            _LOGGER.info("no user input. showing reauth form")
-            return await self._show_form(step_id="reauth")
+            return await self._show_form(step_id="reauth_confirm")
 
-        if errors := await self._check_creds_input(user_input):
-            return await self._show_form(step_id="reauth", errors=errors)
+        if user_input[CONF_USERNAME] != self._get_reauth_entry().data[CONF_USERNAME]:
+            return await self._show_form("reauth_confirm", {"base": "wrong_account"})
+        errors, data = await self._async_login(user_input)
+        if errors:
+            return await self._show_form(step_id="reauth_confirm", errors=errors)
 
-        if entry := await self.async_set_unique_id(self.unique_id):
-            self.hass.config_entries.async_update_entry(entry, data=user_input)
-            self.hass.async_create_task(
-                self.hass.config_entries.async_reload(entry.entry_id)
-            )
-            return self.async_abort(reason="reauth_successful")
+        return self.async_update_reload_and_abort(self._get_reauth_entry(), data=data)
 
     async def async_step_user(self, user_input=None):
         """Handle the start of the config flow."""
@@ -80,8 +89,9 @@ class SmartRentFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):  # type: i
         await self.async_set_unique_id(user_input[CONF_USERNAME])
         self._abort_if_unique_id_configured()
 
-        if errors := await self._check_creds_input(user_input=user_input):
+        errors, data = await self._async_login(user_input)
+        if errors:
             return await self._show_form(step_id="user", errors=errors)
 
         _LOGGER.info("created entry!")
-        return self.async_create_entry(title=user_input[CONF_USERNAME], data=user_input)
+        return self.async_create_entry(title=user_input[CONF_USERNAME], data=data)
